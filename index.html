@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cron Schedule Explainer</title>
+<link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+<header>
+  <h1>Cron Schedule Explainer</h1>
+  <p class="sub">Paste a 5- or 6-field cron expression. Everything runs offline in your browser.</p>
+</header>
+
+<main>
+  <section class="panel">
+    <label for="expr">Cron expression</label>
+    <div class="row">
+      <input id="expr" type="text" spellcheck="false" autocomplete="off" value="*/15 9-17 * * 1-5" placeholder="e.g. 0 9 * * 1-5">
+      <button id="explain" type="button">Explain</button>
+    </div>
+    <p class="hint">Fields: minute hour day-of-month month day-of-week [year]. Supports <code>*</code>, <code>?</code>, lists, ranges, steps and names (JAN, MON).</p>
+    <div id="error" class="error" hidden></div>
+  </section>
+
+  <section class="panel" id="result" hidden>
+    <h2>Plain English</h2>
+    <p id="description" class="desc"></p>
+
+    <h2>Field breakdown</h2>
+    <table id="breakdown" class="breakdown">
+      <thead><tr><th>Field</th><th>Raw</th><th>Kind</th><th>Values</th></tr></thead>
+      <tbody></tbody>
+    </table>
+
+    <h2>Warnings</h2>
+    <ul id="warnings" class="warnings"></ul>
+
+    <h2>Next 10 fire times <span class="tz" id="tz"></span></h2>
+    <ol id="next" class="next"></ol>
+    <button id="csv" type="button">Export next runs as CSV</button>
+  </section>
+</main>
+
+<footer>
+  <p>No network calls. No tracking. Pure client-side parsing.</p>
+</footer>
+
+<script src="assets/logic.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>
