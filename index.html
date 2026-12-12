@@ -3,47 +3,57 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cron Schedule Explainer</title>
+<title>Cron Schedule Inspector</title>
 <link rel="stylesheet" href="assets/styles.css">
 </head>
 <body>
-<header>
-  <h1>Cron Schedule Explainer</h1>
-  <p class="sub">Paste a 5- or 6-field cron expression. Everything runs offline in your browser.</p>
+<header class="top">
+  <h1>Cron Schedule Inspector</h1>
+  <p class="sub">Parse a cron expression offline. See a plain-English description, the next 10 fire times in your local timezone, a per-field breakdown, a target-date check, and CSV export.</p>
 </header>
 
 <main>
-  <section class="panel">
+  <section class="card">
     <label for="expr">Cron expression</label>
     <div class="row">
-      <input id="expr" type="text" spellcheck="false" autocomplete="off" value="*/15 9-17 * * 1-5" placeholder="e.g. 0 9 * * 1-5">
-      <button id="explain" type="button">Explain</button>
+      <input id="expr" type="text" spellcheck="false" autocomplete="off" value="*/15 9-17 * * 1-5" aria-describedby="exprHelp">
+      <button id="parseBtn" type="button">Parse</button>
     </div>
-    <p class="hint">Fields: minute hour day-of-month month day-of-week [year]. Supports <code>*</code>, <code>?</code>, lists, ranges, steps and names (JAN, MON).</p>
-    <div id="error" class="error" hidden></div>
+    <p id="exprHelp" class="help">5 fields: minute hour day-of-month month day-of-week. Supports <code>*</code>, lists <code>,</code>, ranges <code>-</code>, steps <code>/</code>, and month/day names.</p>
+    <div id="error" class="error" role="alert" hidden></div>
   </section>
 
-  <section class="panel" id="result" hidden>
+  <section class="card" id="descCard" hidden>
     <h2>Plain English</h2>
     <p id="description" class="desc"></p>
+  </section>
 
+  <section class="card" id="fieldsCard" hidden>
     <h2>Field breakdown</h2>
-    <table id="breakdown" class="breakdown">
-      <thead><tr><th>Field</th><th>Raw</th><th>Kind</th><th>Values</th></tr></thead>
-      <tbody></tbody>
+    <table class="fields">
+      <thead><tr><th>Field</th><th>Raw</th><th>Status</th><th>Detail</th></tr></thead>
+      <tbody id="fieldsBody"></tbody>
     </table>
+  </section>
 
-    <h2>Warnings</h2>
-    <ul id="warnings" class="warnings"></ul>
+  <section class="card" id="nextCard" hidden>
+    <h2>Next 10 fire times <span class="tz" id="tzLabel"></span></h2>
+    <ol id="nextList" class="next"></ol>
+    <button id="csvBtn" type="button">Export next runs as CSV</button>
+  </section>
 
-    <h2>Next 10 fire times <span class="tz" id="tz"></span></h2>
-    <ol id="next" class="next"></ol>
-    <button id="csv" type="button">Export next runs as CSV</button>
+  <section class="card" id="targetCard" hidden>
+    <h2>Would it run at a target time?</h2>
+    <div class="row">
+      <input id="target" type="datetime-local" step="60">
+      <button id="checkBtn" type="button">Check</button>
+    </div>
+    <p id="targetResult" class="target-result"></p>
   </section>
 </main>
 
-<footer>
-  <p>No network calls. No tracking. Pure client-side parsing.</p>
+<footer class="foot">
+  <p>Runs entirely in your browser. No network calls. Times use your local timezone.</p>
 </footer>
 
 <script src="assets/logic.js"></script>
