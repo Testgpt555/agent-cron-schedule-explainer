@@ -1,229 +1,264 @@
-/* Pure cron parsing + scheduling logic. No DOM, no network. */
+/* Pure cron logic. No DOM, no timers, no I/O. */
 (function (root) {
   "use strict";
 
-  var MONTH_NAMES = {JAN:1,FEB:2,MAR:3,APR:4,MAY:5,JUN:6,JUL:7,AUG:8,SEP:9,OCT:10,NOV:11,DEC:12};
-  var DOW_NAMES = {SUN:0,MON:1,TUE:2,WED:3,THU:4,FRI:5,SAT:6};
+  var MONTH_NAMES = { jan:1, feb:2, mar:3, apr:4, may:5, jun:6, jul:7, aug:8, sep:9, oct:10, nov:11, dec:12 };
+  var DOW_NAMES = { sun:0, mon:1, tue:2, wed:3, thu:4, fri:5, sat:6 };
 
-  var FIELD_DEFS = [
-    {name:"minute", min:0, max:59},
-    {name:"hour", min:0, max:23},
-    {name:"day-of-month", min:1, max:31},
-    {name:"month", min:1, max:12, names:MONTH_NAMES},
-    {name:"day-of-week", min:0, max:6, names:DOW_NAMES, dow:true},
-    {name:"year", min:1970, max:2199, optional:true}
+  var FIELDS = [
+    { key: "minute", label: "Minute", min: 0, max: 59, names: null },
+    { key: "hour", label: "Hour", min: 0, max: 23, names: null },
+    { key: "dom", label: "Day of month", min: 1, max: 31, names: null },
+    { key: "month", label: "Month", min: 1, max: 12, names: MONTH_NAMES },
+    { key: "dow", label: "Day of week", min: 0, max: 6, names: DOW_NAMES }
   ];
 
-  function tokenize(expr) {
-    if (typeof expr !== "string") return {error:"Expression must be a string."};
-    var trimmed = expr.trim();
-    if (!trimmed) return {error:"Expression is empty."};
-    var parts = trimmed.split(/\s+/);
-    if (parts.length !== 5 && parts.length !== 6) {
-      return {error:"Expected 5 or 6 fields, got " + parts.length + "."};
-    }
-    return {fields: parts};
+  function resolveName(token, names) {
+    if (!names) return null;
+    var lower = token.toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(names, lower)) return names[lower];
+    return null;
   }
 
-  function parseValue(raw, def) {
-    var s = raw;
-    if (def.names) {
-      var up = s.toUpperCase();
-      if (Object.prototype.hasOwnProperty.call(def.names, up)) return def.names[up];
-    }
-    if (!/^\d+$/.test(s)) return null;
-    var n = parseInt(s, 10);
-    if (n < def.min || n > def.max) return null;
+  function parseNumber(token, field) {
+    var named = resolveName(token, field.names);
+    if (named !== null) return named;
+    if (!/^\d+$/.test(token)) return null;
+    var n = parseInt(token, 10);
+    if (n < field.min || n > field.max) return null;
     return n;
   }
 
-  // Parse one field into {values:Set, kind, error}
-  function parseField(raw, def) {
-    var kind = "single";
-    var values = {};
-    var pieces = raw.split(",");
-    if (pieces.length > 1) kind = "list";
-
-    for (var i = 0; i < pieces.length; i++) {
-      var piece = pieces[i];
-      if (piece === "") return {error:"Empty list item in " + def.name + "."};
-
+  // Parse one field into { values:Set, status, detail, raw }
+  function parseField(raw, field) {
+    var result = { key: field.key, label: field.label, raw: raw, values: [], status: "ok", detail: "" };
+    if (raw === undefined || raw === null || raw === "") {
+      result.status = "err";
+      result.detail = "Missing field.";
+      return result;
+    }
+    var parts = raw.split(",");
+    var set = {};
+    var warnings = [];
+    for (var i = 0; i < parts.length; i++) {
+      var part = parts[i].trim();
+      if (part === "") {
+        result.status = "err";
+        result.detail = "Empty list item.";
+        return result;
+      }
+      var stepSplit = part.split("/");
+      if (stepSplit.length > 2) {
+        result.status = "err";
+        result.detail = "Too many '/' in \"" + part + "\".";
+        return result;
+      }
+      var base = stepSplit[0];
       var step = null;
-      var base = piece;
-      var slash = piece.indexOf("/");
-      if (slash !== -1) {
-        base = piece.slice(0, slash);
-        var stepStr = piece.slice(slash + 1);
-        if (!/^\d+$/.test(stepStr)) return {error:"Invalid step in " + def.name + ": " + piece};
-        step = parseInt(stepStr, 10);
-        if (step <= 0) return {error:"Step must be positive in " + def.name + ": " + piece};
-        if (kind === "single") kind = "step";
+      if (stepSplit.length === 2) {
+        if (!/^\d+$/.test(stepSplit[1])) {
+          result.status = "err";
+          result.detail = "Bad step in \"" + part + "\".";
+          return result;
+        }
+        step = parseInt(stepSplit[1], 10);
+        if (step === 0) {
+          result.status = "err";
+          result.detail = "Step cannot be 0 in \"" + part + "\".";
+          return result;
+        }
       }
-
       var lo, hi;
-      if (base === "*" || base === "?") {
-        lo = def.min; hi = def.max;
-        if (kind === "single") kind = base === "?" ? "wild" : "wild";
+      if (base === "*") {
+        lo = field.min; hi = field.max;
       } else if (base.indexOf("-") !== -1) {
-        var rp = base.split("-");
-        if (rp.length !== 2) return {error:"Invalid range in " + def.name + ": " + piece};
-        lo = parseValue(rp[0], def);
-        hi = parseValue(rp[1], def);
-        if (lo === null || hi === null) return {error:"Invalid range value in " + def.name + ": " + piece};
-        if (lo > hi) return {error:"Range start greater than end in " + def.name + ": " + piece};
-        if (kind === "single") kind = "range";
+        var rangeParts = base.split("-");
+        if (rangeParts.length !== 2) {
+          result.status = "err";
+          result.detail = "Bad range in \"" + part + "\".";
+          return result;
+        }
+        lo = parseNumber(rangeParts[0], field);
+        hi = parseNumber(rangeParts[1], field);
+        if (lo === null || hi === null) {
+          result.status = "err";
+          result.detail = "Range out of bounds in \"" + part + "\".";
+          return result;
+        }
+        if (lo > hi) {
+          result.status = "err";
+          result.detail = "Range start > end in \"" + part + "\".";
+          return result;
+        }
       } else {
-        var v = parseValue(base, def);
-        if (v === null) return {error:"Invalid value in " + def.name + ": " + piece};
-        lo = v; hi = v;
+        lo = parseNumber(base, field);
+        if (lo === null) {
+          result.status = "err";
+          result.detail = "Invalid value \"" + base + "\".";
+          return result;
+        }
+        hi = step !== null ? field.max : lo;
       }
-
-      var stride = step === null ? 1 : step;
-      for (var x = lo; x <= hi; x += stride) values[x] = true;
+      var stride = step !== null ? step : 1;
+      for (var v = lo; v <= hi; v += stride) {
+        set[v] = true;
+      }
     }
-
-    return {values: values, kind: kind};
+    var values = Object.keys(set).map(Number).sort(function (a, b) { return a - b; });
+    if (values.length === 0) {
+      result.status = "err";
+      result.detail = "No values produced.";
+      return result;
+    }
+    result.values = values;
+    if (warnings.length) {
+      result.status = "warn";
+      result.detail = warnings.join(" ");
+    } else {
+      result.detail = values.length + " value" + (values.length === 1 ? "" : "s") + ": " + summarize(values);
+    }
+    return result;
   }
 
-  function parse(expr) {
-    var tok = tokenize(expr);
-    if (tok.error) return {ok:false, error:tok.error};
-    var fields = tok.fields;
-    var parsed = {};
-    var count = fields.length;
-    for (var i = 0; i < 6; i++) {
-      var def = FIELD_DEFS[i];
-      if (i >= count) { parsed[def.name] = null; continue; }
-      var res = parseField(fields[i], def);
-      if (res.error) return {ok:false, error:res.error};
-      res.raw = fields[i];
-      res.def = def;
-      parsed[def.name] = res;
-    }
-    return {ok:true, fields:parsed, hasYear: count === 6};
+  function summarize(values) {
+    if (values.length <= 8) return values.join(", ");
+    return values.slice(0, 8).join(", ") + ", …";
   }
 
-  function sortedKeys(obj) {
-    return Object.keys(obj).map(Number).sort(function (a, b) { return a - b; });
-  }
-
-  function describe(parsed) {
-    var f = parsed.fields;
-    var parts = [];
-    parts.push("At minute " + describeField(f.minute, "minute"));
-    parts.push("past hour " + describeField(f.hour, "hour"));
-    parts.push("on day-of-month " + describeField(f["day-of-month"], "dom"));
-    parts.push("in month " + describeField(f.month, "month"));
-    parts.push("on day-of-week " + describeField(f["day-of-week"], "dow"));
-    if (parsed.hasYear && f.year) parts.push("in year " + describeField(f.year, "year"));
-    return parts.join(", ") + ".";
-  }
-
-  function describeField(field, kind) {
-    if (!field) return "every";
-    var vals = sortedKeys(field.values);
-    if (field.kind === "wild") return "every";
-    if (field.kind === "step") {
-      var step = detectStep(field);
-      return "every " + step + (kind === "minute" ? " minutes" : kind === "hour" ? " hours" : "");
+  function parseCron(expr) {
+    var out = { ok: false, error: null, fields: [], expr: expr };
+    if (typeof expr !== "string" || expr.trim() === "") {
+      out.error = "Expression is empty.";
+      return out;
     }
-    if (vals.length === 1) return String(vals[0]);
-    return vals.join(",");
-  }
-
-  function detectStep(field) {
-    var vals = sortedKeys(field.values);
-    if (vals.length < 2) return 1;
-    return vals[1] - vals[0];
-  }
-
-  function warnings(parsed) {
-    var out = [];
-    var f = parsed.fields;
-    var dom = f["day-of-month"];
-    var dow = f["day-of-week"];
-    var domSet = dom && dom.kind !== "wild";
-    var dowSet = dow && dow.kind !== "wild";
-    if (domSet && dowSet) {
-      out.push("Both day-of-month and day-of-week are restricted. Standard cron ORs them, so the schedule fires on either match — often not what you want.");
+    var tokens = expr.trim().split(/\s+/);
+    if (tokens.length !== 5) {
+      out.error = "Expected 5 fields, got " + tokens.length + ".";
+      return out;
     }
-    if (dom && dom.kind === "single" && sortedKeys(dom.values).length === 1) {
-      var d = sortedKeys(dom.values)[0];
-      if (d > 29) out.push("Day-of-month " + d + " does not exist in every month; some months will be skipped.");
+    var parsed = [];
+    for (var i = 0; i < FIELDS.length; i++) {
+      var f = parseField(tokens[i], FIELDS[i]);
+      parsed.push(f);
+      if (f.status === "err") {
+        out.fields = parsed;
+        out.error = f.label + ": " + f.detail;
+        return out;
+      }
     }
-    if (parsed.hasYear && f.year) {
-      var years = sortedKeys(f.year.values);
-      if (years.length === 0) out.push("Year field matches no years; this expression will never fire.");
-    }
+    out.fields = parsed;
+    out.ok = true;
     return out;
   }
 
-  function matches(parsed, date) {
-    var f = parsed.fields;
-    if (!f.minute.values[date.getMinutes()]) return false;
-    if (!f.hour.values[date.getHours()]) return false;
-    if (!f.month.values[date.getMonth() + 1]) return false;
-    var dom = f["day-of-month"];
-    var dow = f["day-of-week"];
-    var domMatch = !!dom.values[date.getDate()];
-    var dowMatch = !!dow.values[date.getDay()];
-    var domWild = dom.kind === "wild";
-    var dowWild = dow.kind === "wild";
-    var dayOk;
-    if (domWild && dowWild) dayOk = true;
-    else if (domWild) dayOk = dowMatch;
-    else if (dowWild) dayOk = domMatch;
-    else dayOk = domMatch || dowMatch;
-    if (!dayOk) return false;
-    if (parsed.hasYear && f.year) {
-      if (!f.year.values[date.getFullYear()]) return false;
+  function fieldMap(parsed) {
+    var m = {};
+    for (var i = 0; i < parsed.fields.length; i++) m[parsed.fields[i].key] = parsed.fields[i];
+    return m;
+  }
+
+  function matchesDate(parsed, date) {
+    if (!parsed || !parsed.ok) return false;
+    var m = fieldMap(parsed);
+    var minute = date.getMinutes();
+    var hour = date.getHours();
+    var dom = date.getDate();
+    var month = date.getMonth() + 1;
+    var dow = date.getDay();
+    if (m.minute.values.indexOf(minute) === -1) return false;
+    if (m.hour.values.indexOf(hour) === -1) return false;
+    if (m.month.values.indexOf(month) === -1) return false;
+    // Standard cron: if both DOM and DOW are restricted, either may match.
+    var domRestricted = m.dom.raw !== "*";
+    var dowRestricted = m.dow.raw !== "*";
+    var domMatch = m.dom.values.indexOf(dom) !== -1;
+    var dowMatch = m.dow.values.indexOf(dow) !== -1;
+    if (domRestricted && dowRestricted) {
+      if (!domMatch && !dowMatch) return false;
+    } else {
+      if (!domMatch || !dowMatch) return false;
     }
     return true;
   }
 
-  // Find next N fire times starting strictly after `from` (a Date).
-  // Scans minute by minute up to a cap to avoid infinite loops.
-  function nextRuns(parsed, from, count) {
+  function nextRuns(parsed, fromDate, count) {
     var results = [];
-    var d = new Date(from.getTime());
+    if (!parsed || !parsed.ok) return results;
+    var d = new Date(fromDate.getTime());
     d.setSeconds(0, 0);
     d.setMinutes(d.getMinutes() + 1);
-    var cap = 60 * 24 * 366 * 5; // 5 years of minutes
-    var steps = 0;
-    while (results.length < count && steps < cap) {
-      if (matches(parsed, d)) results.push(new Date(d.getTime()));
+    var guard = 0;
+    var limit = 60 * 24 * 366 * 5; // 5 years of minutes
+    while (results.length < count && guard < limit) {
+      if (matchesDate(parsed, d)) results.push(new Date(d.getTime()));
       d.setMinutes(d.getMinutes() + 1);
-      steps++;
+      guard++;
     }
     return results;
   }
 
-  function toCSV(dates) {
+  function describe(parsed) {
+    if (!parsed || !parsed.ok) return "Invalid expression.";
+    var m = fieldMap(parsed);
+    var parts = [];
+    parts.push("At " + describeTime(m.minute, m.hour));
+    parts.push(describeDay(m.dom, m.dow));
+    parts.push(describeMonth(m.month));
+    return parts.join(", ") + ".";
+  }
+
+  function describeTime(minute, hour) {
+    var minStr;
+    if (minute.raw === "*") minStr = "every minute";
+    else if (minute.values.length === 1) minStr = "minute " + minute.values[0];
+    else minStr = "minutes " + summarize(minute.values);
+    var hourStr;
+    if (hour.raw === "*") hourStr = "every hour";
+    else if (hour.values.length === 1) hourStr = "hour " + hour.values[0];
+    else hourStr = "hours " + summarize(hour.values);
+    return minStr + " of " + hourStr;
+  }
+
+  function describeDay(dom, dow) {
+    var domAll = dom.raw === "*";
+    var dowAll = dow.raw === "*";
+    if (domAll && dowAll) return "every day";
+    if (!domAll && dowAll) return "on day(s) " + summarize(dom.values) + " of the month";
+    if (domAll && !dowAll) return "on " + dow.values.map(function (d) { return ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"][d]; }).join(", ");
+    return "on day(s) " + summarize(dom.values) + " of the month or " + dow.values.map(function (d) { return ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"][d]; }).join(", ");
+  }
+
+  function describeMonth(month) {
+    if (month.raw === "*") return "every month";
+    var names = ["","January","February","March","April","May","June","July","August","September","October","November","December"];
+    return "in " + month.values.map(function (v) { return names[v]; }).join(", ");
+  }
+
+  function toCSV(runs) {
     var lines = ["index,iso_local,epoch_ms"];
-    for (var i = 0; i < dates.length; i++) {
-      var d = dates[i];
-      lines.push((i + 1) + "," + isoLocal(d) + "," + d.getTime());
+    for (var i = 0; i < runs.length; i++) {
+      var d = runs[i];
+      var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+      var iso = d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "T" + pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":00";
+      lines.push((i + 1) + "," + iso + "," + d.getTime());
     }
     return lines.join("\n");
   }
 
-  function pad(n) { return n < 10 ? "0" + n : "" + n; }
-  function isoLocal(d) {
-    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) +
-      "T" + pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
-  }
-
   var api = {
-    parse: parse,
-    describe: describe,
-    warnings: warnings,
-    matches: matches,
+    parseCron: parseCron,
+    parseField: parseField,
+    matchesDate: matchesDate,
     nextRuns: nextRuns,
+    describe: describe,
     toCSV: toCSV,
-    isoLocal: isoLocal,
-    FIELD_DEFS: FIELD_DEFS
+    FIELDS: FIELDS
   };
 
-  if (typeof module !== "undefined" && module.exports) module.exports = api;
-  root.CronLogic = api;
-})(typeof window !== "undefined" ? window : this);
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = api;
+  }
+  if (root) {
+    root.CronLogic = api;
+  }
+})(typeof window !== "undefined" ? window : null);
